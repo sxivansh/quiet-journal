@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quiet Journal</title>
+<style>
+:root{--bg:#f7f7f4;--card:#fff;--ink:#1c1c1a;--mute:#62625c;--line:#e3e3de}
+@media(prefers-color-scheme:dark){:root{--bg:#141412;--card:#1d1d1a;--ink:#ededE8;--mute:#a5a59d;--line:#33332e}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+main{max-width:68rem;margin:0 auto;padding:2rem 1.25rem}
+h1{font-size:1.6rem;margin:0}header{display:flex;flex-wrap:wrap;gap:1rem;justify-content:space-between;align-items:center;margin-bottom:2rem}
+input,textarea,button{font:inherit;color:inherit}
+input,textarea{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:.6rem 1rem;width:100%}
+button{min-height:44px;padding:0 1.1rem;border-radius:10px;border:1px solid var(--line);background:var(--card);cursor:pointer;transition:transform .15s}
+button:hover{transform:translateY(-1px)}button.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.row{display:flex;gap:.75rem;flex-wrap:wrap}.cols{display:flex;flex-wrap:wrap;gap:2rem}
+#list{flex:1 1 16rem;display:flex;flex-direction:column;gap:.5rem}
+#list button{text-align:left;padding:1rem;height:auto}#list button[aria-current=true]{border-color:var(--ink)}
+#list small{display:block;color:var(--mute)}
+#editor{flex:999 1 28rem;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:2rem}
+#editor input,#editor textarea{border:0;padding:.25rem .5rem;background:transparent}#title{font-size:2rem}
+#content{resize:vertical;line-height:1.8;min-height:18rem}
+#moods button{border-radius:999px}#moods button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+#auth{max-width:22rem;margin:4rem auto;display:flex;flex-direction:column;gap:.75rem}
+.mute{color:var(--mute);font-size:.875rem}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<form id="auth">
+  <h1>Quiet Journal</h1>
+  <p class="mute">A demo project. Please do not write anything sensitive here.</p>
+  <input id="username" placeholder="Username" autocomplete="username" aria-label="Username" required>
+  <input id="password" type="password" placeholder="Password (8+ characters)" autocomplete="current-password" aria-label="Password" required>
+  <button class="main" value="login">Sign in</button>
+  <button value="register">Create account</button>
+  <p id="authMsg" role="alert" class="mute"></p>
+</form>
+<div id="app" hidden>
+  <header><h1>Quiet Journal</h1><div class="row"><input id="search" placeholder="Search entries" aria-label="Search entries" style="width:14rem"><button id="new" class="main">New entry</button><button id="out">Sign out</button></div></header>
+  <div class="cols">
+    <div id="list"></div>
+    <div id="editor">
+      <input id="title" aria-label="Title" maxlength="120" placeholder="Title">
+      <div id="moods" class="row" style="margin:1rem 0"></div>
+      <textarea id="content" aria-label="Entry" maxlength="20000" placeholder="Write here"></textarea>
+      <div class="row" style="justify-content:space-between;align-items:center;border-top:1px solid var(--line);padding-top:1rem"><span class="mute" id="status" role="status"></span><button id="del">Delete</button></div>
+    </div>
+  </div>
+</div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let auth = null, entries = [], cur = null, timer = null, saving = Promise.resolve();
+
+async function api(path, method = 'GET', body) {
+  const headers = {};
+  if (auth) headers.Authorization = auth;
+  if (body) headers['Content-Type'] = 'application/json';
+  const res = await fetch(path, { method, headers, body: body && JSON.stringify(body) });
+  if (!res.ok) { const e = new Error('Request failed'); e.status = res.status; throw e; }
+  return res.status === 204 ? null : res.json();
+}
+
+$('auth').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const username = $('username').value.trim(), password = $('password').value;
+  $('authMsg').textContent = 'Working... the free server can take a minute to wake up.';
+  try {
+    auth = null;
+    if (ev.submitter.value === 'register') await api('/api/users', 'POST', { username, password });
+    auth = 'Basic ' + btoa(String.fromCharCode(...new TextEncoder().encode(username + ':' + password)));
+    entries = await api('/api/entries');
+    $('auth').hidden = true; $('app').hidden = false; $('password').value = ''; $('authMsg').textContent = '';
+    select(entries[0] || null);
+  } catch (e) {
+    auth = null;
+    $('authMsg').textContent = e.status === 401 ? 'Wrong username or password.'
+      : e.status === 409 ? 'That username is taken.'
+      : e.status === 400 ? 'Username: 3-30 letters, digits or _. Password: 8-64 characters.'
+      : 'Something went wrong. Try again.';
+  }
+});
+
+function renderList() {
+  const q = $('search').value.toLowerCase();
+  $('list').replaceChildren(...entries.filter((e) => (e.title + ' ' + e.content).toLowerCase().includes(q)).map((e) => {
+    const b = document.createElement('button'), s = document.createElement('small');
+    b.textContent = e.title; b.setAttribute('aria-current', e === cur);
+    s.textContent = [e.mood, new Date(e.createdAt).toLocaleDateString()].filter(Boolean).join(' · ');
+    b.append(s); b.onclick = () => { flush(); select(e); }; return b;
+  }));
+}
+
+function renderMoods() {
+  $('moods').replaceChildren(...['Calm', 'Happy', 'Tired', 'Focused'].map((m) => {
+    const b = document.createElement('button'); b.textContent = m; b.setAttribute('aria-pressed', cur && cur.mood === m);
+    b.onclick = () => { if (!cur) return; cur.mood = m; renderMoods(); queue(); }; return b;
+  }));
+}
+
+function select(e) {
+  cur = e; $('editor').hidden = !e;
+  if (e) { $('title').value = e.title; $('content').value = e.content; status(); }
+  renderMoods(); renderList();
+}
+
+function status(text) {
+  const n = $('content').value.trim();
+  $('status').textContent = (n ? n.split(/\s+/).length : 0) + ' words' + (text ? ' · ' + text : '');
+}
+
+// Saves run one after another so an older save can never overwrite a newer one.
+function save(e) {
+  saving = saving.then(async () => {
+    try { await api('/api/entries/' + e.id, 'PUT', { title: e.title.trim() || 'Untitled', content: e.content, mood: e.mood }); if (e === cur) status('saved'); }
+    catch (err) { status('not saved, will retry on your next change'); }
+  });
+}
+let pending = null;
+function queue() { pending = cur; status('editing'); clearTimeout(timer); timer = setTimeout(flush, 700); renderList(); }
+function flush() { clearTimeout(timer); if (pending) { save(pending); pending = null; } }
+
+$('title').oninput = () => { cur.title = $('title').value; queue(); };
+$('content').oninput = () => { cur.content = $('content').value; queue(); };
+$('search').oninput = renderList;
+// The editor is locked while the server works, so typing can never land in the previous entry.
+async function locked(action) {
+  $('editor').inert = $('new').disabled = true;
+  try { await action(); }
+  catch (e) { alert('That did not work. Please try again.'); }
+  finally { $('editor').inert = $('new').disabled = false; }
+}
+$('new').onclick = async () => {
+  flush(); $('search').value = '';
+  await locked(async () => {
+    const e = await api('/api/entries', 'POST', { title: 'Untitled', content: '', mood: 'Calm' });
+    entries.unshift(e); select(e);
+  });
+  $('title').select();
+};
+$('del').onclick = () => {
+  if (!cur || !confirm('Delete this entry? This cannot be undone.')) return;
+  clearTimeout(timer); pending = null; const e = cur;
+  return locked(async () => {
+    await saving;
+    await api('/api/entries/' + e.id, 'DELETE');
+    entries = entries.filter((x) => x !== e); select(entries[0] || null);
+  });
+};
+$('out').onclick = async () => { flush(); await saving; location.reload(); };
+</script>
+</body>
+</html>
